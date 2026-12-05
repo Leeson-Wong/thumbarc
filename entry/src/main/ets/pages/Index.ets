@@ -6,7 +6,7 @@ const GAP: number = 5;
 const KEY_H: number = 40;
 const CAND_H: number = 34;
 const HANDLE_H: number = 16;
-const ROWS_AREA_H: number = 4 * KEY_H + 3 * GAP + 6;
+const ROWS_AREA_BASE_H: number = 4 * KEY_H + 3 * GAP + 6;
 
 const ROW1: string[] = ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P'];
 const ROW2: string[] = ['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L'];
@@ -38,13 +38,14 @@ struct Index {
 
   @State isArc: boolean = true;
   @State isMini: boolean = true;
-  @State arcDepth: number = 14;
+  @State handMode: number = 1; // 0=双手对称 1=左手(圆心左下角) 2=右手(圆心右下角)
+  @State arcPct: number = 55;  // 弧度 0~100
   @State typed: string = '';
   @State pressedKey: string = '';
 
   @State chatMsgs: ChatMsg[] = [
     { text: '试试下面的悬浮弧形键盘 👇', mine: false },
-    { text: '可拖动 · 弧形/直排对比 · 半屏/全宽对比', mine: false }
+    { text: '单手模式：弧线圆心在左下/右下角（拇指根）', mine: false }
   ];
 
   scroller: Scroller = new Scroller();
@@ -64,7 +65,7 @@ struct Index {
       this.screenW = 360;
       this.screenH = 780;
     }
-    this.kbX = (this.screenW - this.kbWidth()) / 2;
+    this.kbX = 6;
     this.kbY = this.screenH - this.kbHeight() - 24;
   }
 
@@ -73,8 +74,13 @@ struct Index {
     return this.isMini ? this.screenW * 0.56 : this.screenW - 12;
   }
 
+  rowsAreaH(): number {
+    const extra = this.isArc ? this.arcPct * 0.32 : 0;
+    return ROWS_AREA_BASE_H + extra;
+  }
+
   kbHeight(): number {
-    return HANDLE_H + CAND_H + ROWS_AREA_H + PAD;
+    return HANDLE_H + CAND_H + this.rowsAreaH() + PAD;
   }
 
   clamp(v: number, lo: number, hi: number): number {
@@ -85,47 +91,88 @@ struct Index {
     return (this.kbWidth() - 2 * PAD - 9 * GAP) / 10;
   }
 
-  // 弧形偏移：边缘下沉 + 扇形旋转
-  arcDy(cx: number): number {
-    if (!this.isArc) {
-      return 0;
-    }
-    let nx = (cx - this.kbWidth() / 2) / (this.kbWidth() / 2);
-    nx = this.clamp(nx, -1, 1);
-    return this.arcDepth * nx * nx;
-  }
-
-  arcRot(cx: number): number {
-    if (!this.isArc) {
-      return 0;
-    }
-    let nx = (cx - this.kbWidth() / 2) / (this.kbWidth() / 2);
-    nx = this.clamp(nx, -1, 1);
-    return nx * 9;
-  }
-
   keyX(col: number, stagger: number): number {
     return PAD + (col + stagger) * (this.unitW() + GAP);
   }
 
-  rowY(row: number): number {
-    return row * (KEY_H + GAP);
+  // 拇指根（弧心）位置：单手在键盘外左下/右下角
+  pivotX(): number {
+    return this.handMode === 1 ? -12 : this.kbWidth() + 12;
+  }
+
+  pivotY(): number {
+    return HANDLE_H + CAND_H + this.rowsAreaH() + 24;
   }
 
   makeKey(label: string, col: number, stagger: number, row: number, units: number, kind: string): KeyDef {
     const u = this.unitW();
     const w = units * u + (units - 1) * GAP;
-    const x = this.keyX(col, stagger);
-    const y = this.rowY(row);
-    const cx = x + w / 2;
     return {
       label: label,
-      x: x,
-      y: y + this.arcDy(cx),
+      x: this.keyX(col, stagger),
+      y: row * (KEY_H + GAP),
       w: w,
-      rot: this.arcRot(cx),
+      rot: 0,
       kind: kind
     };
+  }
+
+  // 双手模式：圆心在正下方，抛物线对称下沉 + 扇形微旋
+  warpTwoHand(k: KeyDef): KeyDef {
+    if (!this.isArc || this.handMode !== 0) {
+      return k;
+    }
+    const cx = k.x + k.w / 2;
+    let nx = (cx - this.kbWidth() / 2) / (this.kbWidth() / 2);
+    nx = this.clamp(nx, -1, 1);
+    const depth = this.arcPct * 0.26;
+    return {
+      label: k.label, x: k.x, y: k.y + depth * nx * nx, w: k.w,
+      rot: nx * 9, kind: k.kind
+    };
+  }
+
+  // 单手模式：以角上的拇指根为圆心，行 -> 同心弧，列 -> 射线，按键沿切向倾斜
+  warpRow(flat: KeyDef[]): KeyDef[] {
+    if (!this.isArc || this.handMode === 0) {
+      return flat;
+    }
+    const t = this.arcPct / 100;
+    const px = this.pivotX();
+    const py = this.pivotY();
+    const out: KeyDef[] = [];
+    let sumR = 0;
+    for (let i = 0; i < flat.length; i++) {
+      const cx0 = flat[i].x + flat[i].w / 2;
+      const cy0 = flat[i].y + KEY_H / 2;
+      const dx = cx0 - px;
+      const dy = py - cy0;
+      sumR += Math.sqrt(dx * dx + dy * dy);
+    }
+    const rAvg = sumR / flat.length;
+    for (let i = 0; i < flat.length; i++) {
+      const k = flat[i];
+      const cx0 = k.x + k.w / 2;
+      const cy0 = k.y + KEY_H / 2;
+      const dx = cx0 - px;
+      const dy = py - cy0;
+      const r0 = Math.sqrt(dx * dx + dy * dy);
+      const r1 = r0 + (rAvg - r0) * t; // 半径向本行平均半径收拢 → 行弯成弧
+      const scale = r1 / r0;
+      const newCx = px + dx * scale;
+      const newCy = py - dy * scale;
+      const tilt = Math.atan2(Math.abs(dx), Math.max(dy, 12)) * 180 / Math.PI * t * 0.55;
+      const rot = dx >= 0 ? Math.min(tilt, 18) : -Math.min(tilt, 18);
+      out.push({
+        label: k.label,
+        x: k.x + (newCx - cx0),
+        y: k.y + (newCy - cy0),
+        w: k.w,
+        rot: rot,
+        kind: k.kind
+      });
+    }
+    return out;
   }
 
   keyDefs(): KeyDef[] {
@@ -133,18 +180,29 @@ struct Index {
     const staggers: number[] = [0, 0.5, 1.5];
     const rows: string[][] = [ROW1, ROW2, ROW3];
     for (let r = 0; r < rows.length; r++) {
+      const flat: KeyDef[] = [];
       for (let c = 0; c < rows[r].length; c++) {
-        defs.push(this.makeKey(rows[r][c], c, staggers[r], r, 1, 'letter'));
+        flat.push(this.makeKey(rows[r][c], c, staggers[r], r, 1, 'letter'));
+      }
+      if (r === 2) {
+        flat.push(this.makeKey('⌫', 7.5, 0, r, 1, 'func'));
+      }
+      const warped = this.warpRow(flat);
+      for (let i = 0; i < warped.length; i++) {
+        defs.push(this.warpTwoHand(warped[i]));
       }
     }
-    // 退格放在第三行末尾（弧线低点）
-    defs.push(this.makeKey('⌫', 7.5, 0, 2, 1, 'func'));
-    // 底部功能行：123 / 逗号 / 空格 / 句号 / 发送 —— 全部落在弧线两端
-    defs.push(this.makeKey('123', 0, 0, 3, 1, 'func'));
-    defs.push(this.makeKey('，', 1, 0, 3, 1, 'func'));
-    defs.push(this.makeKey('空格', 2, 0, 3, 4, 'func'));
-    defs.push(this.makeKey('。', 6, 0, 3, 1, 'func'));
-    defs.push(this.makeKey('↵', 7, 0, 3, 1, 'func'));
+    // 底部功能行：123 / 逗号 / 空格 / 句号 / 发送 —— 靠弧心一侧最顺手
+    const bottom: KeyDef[] = [];
+    bottom.push(this.makeKey('123', 0, 0, 3, 1, 'func'));
+    bottom.push(this.makeKey('，', 1, 0, 3, 1, 'func'));
+    bottom.push(this.makeKey('空格', 2, 0, 3, 4, 'func'));
+    bottom.push(this.makeKey('。', 6, 0, 3, 1, 'func'));
+    bottom.push(this.makeKey('↵', 7, 0, 3, 1, 'func'));
+    const warpedBottom = this.warpRow(bottom);
+    for (let i = 0; i < warpedBottom.length; i++) {
+      defs.push(this.warpTwoHand(warpedBottom[i]));
+    }
     return defs;
   }
 
@@ -197,6 +255,17 @@ struct Index {
     this.kbY = this.clamp(this.kbY, 120, this.screenH - this.kbHeight() - 8);
   }
 
+  setHand(mode: number): void {
+    this.handMode = mode;
+    if (mode === 1) {
+      this.dockLeft();
+    } else if (mode === 2) {
+      this.dockRight();
+    } else {
+      this.dockCenter();
+    }
+  }
+
   // ---------- UI ----------
   @Builder
   KeyBtn(k: KeyDef) {
@@ -222,12 +291,12 @@ struct Index {
   }
 
   @Builder
-  Pill(label: string, onTap: () => void) {
+  Pill(label: string, active: boolean, onTap: () => void) {
     Text(label)
       .fontSize(12)
-      .fontColor('#33404F')
+      .fontColor(active ? '#FFFFFF' : '#33404F')
       .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-      .backgroundColor('#E9EDF2')
+      .backgroundColor(active ? '#7C9EFF' : '#E9EDF2')
       .borderRadius(14)
       .margin({ right: 6, bottom: 6 })
       .onClick(() => onTap())
@@ -269,7 +338,7 @@ struct Index {
         }
         .width('100%')
         .height('100%')
-        .padding({ left: 14, right: 14, top: 96, bottom: 12 })
+        .padding({ left: 14, right: 14, top: 150, bottom: 12 })
         .scrollBar(BarState.Off)
       }
       .width('100%')
@@ -279,19 +348,22 @@ struct Index {
       // 顶部：demo 控制条
       Column() {
         Flex({ wrap: FlexWrap.Wrap }) {
-          this.Pill(this.isArc ? '弧形：开' : '弧形：关', () => {
+          this.Pill(this.isArc ? '弧形：开' : '弧形：关', false, () => {
             this.isArc = !this.isArc;
           })
-          this.Pill(this.isMini ? '宽度：半屏' : '宽度：全宽', () => this.toggleWidth())
-          this.Pill('◀ 左停靠', () => this.dockLeft())
-          this.Pill('居中', () => this.dockCenter())
-          this.Pill('右停靠 ▶', () => this.dockRight())
+          this.Pill('左手', this.handMode === 1, () => this.setHand(1))
+          this.Pill('右手', this.handMode === 2, () => this.setHand(2))
+          this.Pill('双手', this.handMode === 0, () => this.setHand(0))
+          this.Pill(this.isMini ? '宽度：半屏' : '宽度：全宽', false, () => this.toggleWidth())
+          this.Pill('◀', false, () => this.dockLeft())
+          this.Pill('居中', false, () => this.dockCenter())
+          this.Pill('▶', false, () => this.dockRight())
           Row() {
             Text('弧度').fontSize(12).fontColor('#33404F').margin({ right: 4 })
-            Slider({ value: this.arcDepth, min: 0, max: 26, step: 1, style: SliderStyle.OutSet })
+            Slider({ value: this.arcPct, min: 0, max: 100, step: 1, style: SliderStyle.OutSet })
               .width(110)
               .onChange((value: number) => {
-                this.arcDepth = value;
+                this.arcPct = value;
               })
           }
           .margin({ right: 6, bottom: 6 })
@@ -340,7 +412,7 @@ struct Index {
           }, (k: KeyDef) => `${k.label}_${k.x.toFixed(1)}_${k.rot.toFixed(1)}`)
         }
         .width('100%')
-        .height(ROWS_AREA_H)
+        .height(this.rowsAreaH())
       }
       .width(this.kbWidth())
       .height(this.kbHeight())
@@ -357,7 +429,7 @@ struct Index {
           })
           .onActionUpdate((event: GestureEvent) => {
             this.kbX = this.clamp(this.kbX + event.offsetX - this.lastPanX, 4, this.screenW - this.kbWidth() - 4);
-            this.kbY = this.clamp(this.kbY + event.offsetY - this.lastPanY, 120, this.screenH - this.kbHeight() - 8);
+            this.kbY = this.clamp(this.kbY + event.offsetY - this.lastPanY, 140, this.screenH - this.kbHeight() - 8);
             this.lastPanX = event.offsetX;
             this.lastPanY = event.offsetY;
           })
