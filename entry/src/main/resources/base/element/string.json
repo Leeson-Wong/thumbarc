@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Arc thumb keyboard demo for foldable screens"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "ThumbArc Demo"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "ThumbArc"
+    }
+  ]
+}
